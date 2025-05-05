@@ -1,39 +1,36 @@
 import {
-  Action, ActionType, Instructions, LogicActionType,
+  Action,
+  ActionType,
+  Instructions,
+  LogicActionType,
   LogicResult,
-  LogicResultDoc, RunBusinessLogicStatus,
+  LogicResultDoc,
+  RunBusinessLogicStatus,
   SecurityFn,
   TxnGet,
   ValidateFormResult,
 } from "./types";
 import {database, firestore} from "firebase-admin";
-import {
-  admin,
-  db,
-  logicConfigs,
-  projectConfig,
-  securityConfig,
-  validatorConfig,
-  viewLogicConfigs,
-} from "./index";
+import {admin, db, logicConfigs, projectConfig, securityConfig, validatorConfig, viewLogicConfigs} from "./index";
 import {
   _mockable as _pathMockable,
   expandAndGroupDocPathsByEntity,
-  findMatchingDocPathRegex, getDestPropAndDestPropId,
+  findMatchingDocPathRegex,
+  getDestPropAndDestPropId,
 } from "./utils/paths";
-import {deepEqual, deleteCollection} from "./utils/misc";
+import {convertDotNotationPropsToObject, deepEqual, deleteCollection} from "./utils/misc";
 import {CloudFunctionsServiceClient} from "@google-cloud/functions";
 import {FormData} from "emberflow-admin-client/lib/types";
 import {BatchUtil} from "./utils/batch";
 import {queueSubmitForm} from "./utils/forms";
 import {convertInstructionsToDbValues, queueForDistributionLater, queueInstructions} from "./utils/distribution";
+import {FirestoreEvent} from "firebase-functions/lib/v2/providers/firestore";
+import {ScheduledEvent} from "firebase-functions/lib/v2/providers/scheduler";
+import {queueRunViewLogics} from "./logics/view-logics";
 import QueryDocumentSnapshot = firestore.QueryDocumentSnapshot;
 import DocumentReference = FirebaseFirestore.DocumentReference;
 import DocumentData = FirebaseFirestore.DocumentData;
 import Reference = database.Reference;
-import {FirestoreEvent} from "firebase-functions/lib/v2/providers/firestore";
-import {ScheduledEvent} from "firebase-functions/lib/v2/providers/scheduler";
-import {queueRunViewLogics} from "./logics/view-logics";
 import FieldValue = firestore.FieldValue;
 import Timestamp = firestore.Timestamp;
 import Transaction = firestore.Transaction;
@@ -49,7 +46,7 @@ export async function distributeDoc(logicResultDoc: LogicResultDoc, batch?: Batc
     if (batch) {
       await batch.deleteDoc(dstDocRef);
     } else if (txn) {
-      await txn.delete(dstDocRef);
+      txn.delete(dstDocRef);
     } else {
       await dstDocRef.delete();
     }
@@ -91,6 +88,14 @@ export async function distributeDoc(logicResultDoc: LogicResultDoc, batch?: Batc
     dstPath,
     skipRunViewLogics,
   } = logicResultDoc;
+
+  if (doc) {
+    convertDotNotationPropsToObject(doc);
+  }
+  if (instructions) {
+    convertDotNotationPropsToObject(instructions);
+  }
+
   const baseDstPath = dstPath.split("#")[0];
 
   const {destProp, destPropId} = getDestPropAndDestPropId(dstPath);

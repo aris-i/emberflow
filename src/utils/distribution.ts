@@ -16,7 +16,7 @@ import {MessagePublishedData} from "firebase-functions/lib/v2/providers/pubsub";
 import {distributeDoc} from "../index-utils";
 import {firestore} from "firebase-admin";
 import {pubsubUtils} from "./pubsub";
-import {reviveDateAndTimestamp} from "./misc";
+import {convertDotNotationPropsToObject, reviveDateAndTimestamp} from "./misc";
 import FieldValue = firestore.FieldValue;
 import Transaction = firestore.Transaction;
 import {getDestPropAndDestPropId} from "./paths";
@@ -86,8 +86,8 @@ export const queueInstructions = async (dstPath: string, instructions: { [p: str
 export async function convertInstructionsToDbValues(txn: Transaction, instructions: Instructions, destProp?: string, destPropId?: string) {
   let actualUpdateData: { [key: string ]: object | FieldValue | number} = {};
   let actualRemoveData: { [key: string]: object | FieldValue | number } = {};
-  const updateData: { [key: string ]: FieldValue | number } = {};
-  const removeData: { [key: string]: FieldValue } = {};
+  const updateData: { [key: string ]: FieldValue | number | object } = {};
+  const removeData: { [key: string]: FieldValue | object } = {};
 
   if (destProp) {
     if (destPropId) {
@@ -102,109 +102,117 @@ export async function convertInstructionsToDbValues(txn: Transaction, instructio
     actualRemoveData = removeData;
   }
 
-  for (const [property, instruction] of Object.entries(instructions)) {
-    if (instruction === "++") {
-      updateData[property] = admin.firestore.FieldValue.increment(1);
-    } else if (instruction === "--") {
-      updateData[property] = admin.firestore.FieldValue.increment(-1);
-    } else if (instruction.startsWith("+")) {
-      const incrementValue = parseInt(instruction.slice(1));
-      if (isNaN(incrementValue)) {
-        console.log(`Invalid increment value ${instruction} for property ${property}`);
-      } else {
-        updateData[property] = admin.firestore.FieldValue.increment(incrementValue);
-      }
-    } else if (instruction.startsWith("-")) {
-      const decrementValue = parseInt(instruction.slice(1));
-      if (isNaN(decrementValue)) {
-        console.log(`Invalid decrement value ${instruction} for property ${property}`);
-      } else {
-        updateData[property] = admin.firestore.FieldValue.increment(-decrementValue);
-      }
-    } else if (instruction.startsWith("arr")) {
-      const regex = /\((.*?)\)/;
-      const match = instruction.match(regex);
-
-      if (!match) {
-        console.log(`Invalid instruction ${instruction} for property ${property}`);
+  const queue: Record<string, any> = [instructions];
+  while (queue.length > 0) {
+    const currInstructionObj = queue.pop();
+    for (const [property, instruction] of Object.entries(currInstructionObj)) {
+      if (typeof instruction !== "string") {
+        queue.push(instruction);
         continue;
       }
-
-      const paramsStr = match[1];
-      if (!paramsStr) {
-        console.log(`No values found in instruction ${instruction} for property ${property}`);
-        continue;
-      }
-
-      const params = paramsStr.split(",").map((value) => value.trim());
-      const valuesToAdd = [];
-      const valuesToRemove = [];
-      for (const param of params) {
-        const operation = param[0];
-        let value = param;
-        if (operation === "-" || operation === "+") {
-          value = param.slice(1);
+      if (instruction === "++") {
+        updateData[property] = admin.firestore.FieldValue.increment(1);
+      } else if (instruction === "--") {
+        updateData[property] = admin.firestore.FieldValue.increment(-1);
+      } else if (instruction.startsWith("+")) {
+        const incrementValue = parseInt(instruction.slice(1));
+        if (isNaN(incrementValue)) {
+          console.log(`Invalid increment value ${instruction} for property ${property}`);
+        } else {
+          updateData[property] = admin.firestore.FieldValue.increment(incrementValue);
         }
-        if (operation === "-") {
-          valuesToRemove.push(value);
+      } else if (instruction.startsWith("-")) {
+        const decrementValue = parseInt(instruction.slice(1));
+        if (isNaN(decrementValue)) {
+          console.log(`Invalid decrement value ${instruction} for property ${property}`);
+        } else {
+          updateData[property] = admin.firestore.FieldValue.increment(-decrementValue);
+        }
+      } else if (instruction.startsWith("arr")) {
+        const regex = /\((.*?)\)/;
+        const match = instruction.match(regex);
+
+        if (!match) {
+          console.log(`Invalid instruction ${instruction} for property ${property}`);
           continue;
         }
-        valuesToAdd.push(value);
-      }
-      if (valuesToAdd.length > 0) {
-        updateData[property] = admin.firestore.FieldValue.arrayUnion(...valuesToAdd);
-      }
-      if (valuesToRemove.length > 0) {
-        removeData[property] = admin.firestore.FieldValue.arrayRemove(...valuesToRemove);
-      }
-    } else if (instruction === "del") {
-      updateData[property] = admin.firestore.FieldValue.delete();
-    } else if (instruction.startsWith("globalCounter")) {
-      console.debug("Start global counter");
-      const regex = /globalCounter\(([^,]+)(?:,\s*(\d+))?\)/;
-      const match = instruction.match(regex);
 
-      if (!match) {
-        console.log(`Invalid global instruction ${instruction} for property ${property}`);
-        continue;
-      }
-
-      const counterName = match[1];
-      const maxValue = parseInt(match[2], 10);
-      const now = admin.firestore.Timestamp.now();
-
-      try {
-        console.debug("Start of global counter transaction");
-        let newCount: number;
-        const counterRef = db.doc(`@counters/${counterName}`);
-        const counterDoc = await txn.get(counterRef);
-        const counterData = counterDoc?.data();
-        if (!counterData) {
-          newCount = 1;
-          const newDocument = {
-            "@id": counterName,
-            "count": newCount,
-            "lastUpdatedAt": now,
-          };
-          txn.set(counterRef, newDocument);
-        } else {
-          const {count} = counterData;
-          const maxValueReached = maxValue && count >= maxValue;
-
-          newCount = maxValueReached ? 1 : count + 1;
-
-          txn.update(counterRef, {
-            "count": newCount,
-            "lastUpdatedAt": now,
-          });
+        const paramsStr = match[1];
+        if (!paramsStr) {
+          console.log(`No values found in instruction ${instruction} for property ${property}`);
+          continue;
         }
-        updateData[property] = newCount;
-        console.debug("End of global counter transaction");
-      } catch (error) {
-        console.error(error);
+
+        const params = paramsStr.split(",").map((value) => value.trim());
+        const valuesToAdd = [];
+        const valuesToRemove = [];
+        for (const param of params) {
+          const operation = param[0];
+          let value = param;
+          if (operation === "-" || operation === "+") {
+            value = param.slice(1);
+          }
+          if (operation === "-") {
+            valuesToRemove.push(value);
+            continue;
+          }
+          valuesToAdd.push(value);
+        }
+        if (valuesToAdd.length > 0) {
+          updateData[property] = admin.firestore.FieldValue.arrayUnion(...valuesToAdd);
+        }
+        if (valuesToRemove.length > 0) {
+          removeData[property] = admin.firestore.FieldValue.arrayRemove(...valuesToRemove);
+        }
+      } else if (instruction === "del") {
+        updateData[property] = admin.firestore.FieldValue.delete();
+      } else if (instruction.startsWith("globalCounter")) {
+        console.debug("Start global counter");
+        const regex = /globalCounter\(([^,]+)(?:,\s*(\d+))?\)/;
+        const match = instruction.match(regex);
+
+        if (!match) {
+          console.log(`Invalid global instruction ${instruction} for property ${property}`);
+          continue;
+        }
+
+        const counterName = match[1];
+        const maxValue = parseInt(match[2], 10);
+        const now = admin.firestore.Timestamp.now();
+
+        try {
+          console.debug("Start of global counter transaction");
+          let newCount: number;
+          const counterRef = db.doc(`@counters/${counterName}`);
+          const counterDoc = await txn.get(counterRef);
+          const counterData = counterDoc?.data();
+          if (!counterData) {
+            newCount = 1;
+            const newDocument = {
+              "@id": counterName,
+              "count": newCount,
+              "lastUpdatedAt": now,
+            };
+            txn.set(counterRef, newDocument);
+          } else {
+            const {count} = counterData;
+            const maxValueReached = maxValue && count >= maxValue;
+
+            newCount = maxValueReached ? 1 : count + 1;
+
+            txn.update(counterRef, {
+              "count": newCount,
+              "lastUpdatedAt": now,
+            });
+          }
+          updateData[property] = newCount;
+          console.debug("End of global counter transaction");
+        } catch (error) {
+          console.error(error);
+        }
+      } else {
+        console.log(`Invalid instruction ${instruction} for property ${property}`);
       }
-    } else {
-      console.log(`Invalid instruction ${instruction} for property ${property}`);
     }
   }
 

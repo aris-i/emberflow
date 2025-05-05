@@ -63,7 +63,8 @@ export function createViewLogicFn(viewDefinition: ViewDefinition): ViewLogicFn[]
     function syncMergeToDestPaths() {
       const now = admin.firestore.Timestamp.now();
       const viewDoc: Record<string, any> = {
-        "@updatedByViewDefinitionAt": now,
+        "@updatedByViewDefinitionAt": now, //TODO:  Remove when delete
+        // TODO: convert . natation in logicresuldoc to objects
       };
       const viewInstructions: Record<string, string> = {};
       for (const srcProp of srcProps) {

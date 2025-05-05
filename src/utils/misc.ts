@@ -1,10 +1,10 @@
 import {firestore} from "firebase-admin";
 import {rtdb} from "../index";
+import {Request, Response} from "firebase-functions";
+import {BatchUtil} from "./batch";
 import Timestamp = firestore.Timestamp;
 import GeoPoint = firestore.GeoPoint;
-import {Request, Response} from "firebase-functions";
 import Query = firestore.Query;
-import {BatchUtil} from "./batch";
 
 function isObject(item: any): boolean {
   return (typeof item === "object" && !Array.isArray(item) && item !== null);
@@ -284,3 +284,26 @@ export const trimStrings = (json: { [key: string]: any }) => {
 
   return json;
 };
+
+export function convertDotNotationPropsToObject(data: FirebaseFirestore.DocumentData | Record<string, string>) {
+  for (const key in data) {
+    if (key.includes(".")) {
+      const keyParts = key.split(".");
+      const convertedToObject: Record<string, any> = {};
+      let objectRef: Record<string, any> = convertedToObject;
+      for (let i = 0; i < keyParts.length; i++) {
+        const keyPart = keyParts[i];
+        if (i === keyParts.length - 1) {
+          objectRef[keyPart] = data[key];
+        } else {
+          if (!(keyPart in objectRef)) {
+            objectRef[keyPart] = {};
+          }
+          objectRef = objectRef[keyPart];
+        }
+      }
+      delete data[key];
+      Object.assign(data, convertedToObject);
+    }
+  }
+}
