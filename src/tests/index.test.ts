@@ -939,7 +939,7 @@ describe("onUserRegister", () => {
   });
 
   it("should run the onUserRegister correctly", async () => {
-    initializeEmberFlow(projectConfig, admin, dbStructure, Entity, [], [], [], []);
+    initializeEmberFlow(projectConfig, admin, dbStructure, Entity, [], [], [], [], []);
     runTransactionSpy = jest.spyOn(db, "runTransaction")
       .mockImplementationOnce(async (callback: any) => callback(mockTxn));
     jest.spyOn(_mockable, "createNowTimestamp").mockReturnValue(Timestamp.now());
@@ -970,7 +970,7 @@ describe("onUserRegister", () => {
 
   it("should run the onUserRegister along with the customUserRegisterFn", async () => {
     const customUserRegisterLogicFn = jest.fn().mockResolvedValue(customUserRegisterLogicResult);
-    initializeEmberFlow(projectConfig, admin, dbStructure, Entity, [], [], [], [], customUserRegisterLogicFn);
+    initializeEmberFlow(projectConfig, admin, dbStructure, Entity, [], [], [], [], [], customUserRegisterLogicFn);
     runTransactionSpy = jest.spyOn(db, "runTransaction")
       .mockImplementationOnce(async (callback: any) => callback(mockTxn));
     jest.spyOn(_mockable, "createNowTimestamp").mockReturnValue(Timestamp.now());
@@ -999,5 +999,19 @@ describe("onUserRegister", () => {
       {name: "onUserRegister", execTime: expect.any(Number)},
       {name: "customUserRegisterLogic", execTime: expect.any(Number)},
     ]);
+  });
+
+  it("should register scheduled logic configs correctly", async () => {
+    const scheduledLogicFn = jest.fn().mockResolvedValue({status: "finished", documents: []});
+    const scheduledLogicConfigs = [
+      {
+        name: "testScheduledLogic",
+        schedule: "every 1 hours",
+        logicFn: scheduledLogicFn,
+      },
+    ];
+    const {functionsConfig} = initializeEmberFlow(projectConfig, admin, dbStructure, Entity, [], [], [], [], scheduledLogicConfigs);
+
+    expect(functionsConfig).toHaveProperty("testScheduledLogic");
   });
 });

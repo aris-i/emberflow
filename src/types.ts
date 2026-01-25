@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 import {firestore} from "firebase-admin";
 import {MemoryOption} from "firebase-functions/v2/options";
+import {ScheduledEvent} from "firebase-functions/v2/scheduler";
 import Timestamp = firestore.Timestamp;
 import DocumentData = firestore.DocumentData;
 import {FormData} from "emberflow-admin-client/lib/types";
@@ -39,6 +40,7 @@ export interface ProjectConfig {
         createMetricComputation?: FunctionConfig;
         onDeleteFunctions?: FunctionConfig;
         onUserRegister?: FunctionConfig;
+        [key: string]: FunctionConfig | undefined;
     }
 }
 export type ActionType = "create" | "update" | "delete";
@@ -229,6 +231,14 @@ export type RunBusinessLogicStatus = {
 };
 
 export type UserRegisterFn = (txnGet: TxnGet, user: UserRecord) => Promise<LogicResult>;
+
+export type ScheduledLogicFn = (event: ScheduledEvent) => LogicResult | Promise<LogicResult>;
+
+export interface ScheduledLogicConfig {
+  name: string;
+  schedule: string;
+  logicFn: ScheduledLogicFn;
+}
 
 export type MetricExecution = {
   name: string,

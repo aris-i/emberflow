@@ -13,6 +13,7 @@ import {
   PatchLogicConfig,
   ProjectConfig,
   RunBusinessLogicStatus,
+  ScheduledLogicConfig,
   SecurityConfig,
   UserRegisterFn,
   ValidatorConfig,
@@ -119,6 +120,7 @@ export function initializeEmberFlow(
   customValidatorConfigs: ValidatorConfig[],
   customLogicConfigs: LogicConfig[],
   customPatchLogicConfigs: PatchLogicConfig[],
+  customScheduledLogicConfigs?: ScheduledLogicConfig[],
   customUserRegisterFn?: UserRegisterFn,
 ) : {
     docPaths: Record<string, string>;
@@ -292,6 +294,38 @@ export function initializeEmberFlow(
     timeoutSeconds: 540,
     ...projectConfig.functionsConfig?.createMetricComputation as any,
   }, createMetricComputation);
+
+  if (customScheduledLogicConfigs) {
+    customScheduledLogicConfigs.forEach((config) => {
+      functionsConfig[config.name] = onSchedule({
+        schedule: config.schedule,
+        region: projectConfig.region,
+        memory: "512MiB",
+        timeoutSeconds: 540,
+        ...projectConfig.functionsConfig?.[config.name] as any,
+      }, async (event) => {
+        const start = performance.now();
+        const logicResult = await config.logicFn(event);
+        const end = performance.now();
+        const execTime = end - start;
+
+        // 1. Log metrics for this scheduled logic
+        await indexUtilsMockable.saveMetricExecution([{
+          name: config.name,
+          execTime: execTime,
+        }]);
+
+        // 2. Distribute documents if any were returned
+        if (logicResult.documents && logicResult.documents.length > 0) {
+          const docsByDstPath = await expandConsolidateAndGroupByDstPath(logicResult.documents);
+          await distributeFnNonTransactional(docsByDstPath);
+        }
+
+        console.info(`Scheduled logic ${config.name} finished in ${execTime}ms`);
+      });
+    });
+  }
+
   functionsConfig["onDeleteFunctions"] = onDocumentCreated({
     document: "@server/delete/functions/{deleteFuncId}",
     ...projectConfig.functionsConfig?.onDeleteFunctions as any,
