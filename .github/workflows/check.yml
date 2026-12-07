@@ -1,0 +1,49 @@
+name: Check
+
+# Typecheck, lint, Jest and build on PRs into master (plan: .junie/plans/vsync-process.md).
+# Draft PRs skip it; marking a PR ready runs it.
+
+on:
+  pull_request:
+    branches: [master, 'version-*']
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: typecheck, lint, jest and build
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # Existing warnings stay in the log only; errors still fail the step.
+      - name: Typecheck, lint and Jest
+        run: |
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+          npm run check
+
+      - name: Build
+        run: npm run build
