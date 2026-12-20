@@ -84,6 +84,7 @@ import {
   queueGroupPatch,
 } from "./utils/distribution";
 import {cleanupCollections} from "./utils/cleanup";
+import {cleanupForms} from "./utils/forms-cleanup";
 import {hourlyBusinessLogics, runHourlyBusinessLogics} from "./logics/hourly-logics";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {onDocumentCreated} from "firebase-functions/v2/firestore";
@@ -350,6 +351,13 @@ export function initializeEmberFlow(
     timeoutSeconds: 540,
     ...projectConfig.functionsConfig?.cleanupCollections as any,
   }, cleanupCollections);
+  functionsConfig["cleanupForms"] = onSchedule({
+    schedule: "30 * * * *",
+    region: projectConfig.region,
+    memory: "512MiB",
+    timeoutSeconds: 540,
+    ...projectConfig.functionsConfig?.cleanupForms as any,
+  }, cleanupForms);
   functionsConfig["createMetricComputation"] = onSchedule({
     schedule: "0 * * * *",
     region: projectConfig.region,

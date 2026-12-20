@@ -47,6 +47,7 @@ export interface ProjectConfig {
         cleanActionsAndForms?: FunctionConfig;
         cleanViewLogicExecutions?: FunctionConfig;
         cleanupCollections?: FunctionConfig;
+        cleanupForms?: FunctionConfig;
         createMetricComputation?: FunctionConfig;
         hourlyBusinessLogics?: FunctionConfig;
         onDeleteFunctions?: FunctionConfig;
@@ -64,6 +65,27 @@ export interface ProjectConfig {
      * pre-2.4.0 behaviour. Unknown values warn once and fall back to "finished".
      */
     logicErrorFormStatus?: LogicErrorFormStatus;
+    /**
+     * Age-based pruning of RTDB `forms/{uid}/{formId}` by the scheduled `cleanupForms`
+     * function (see README, "Form cleanup"). Optional; defaults apply when omitted.
+     */
+    formsCleanup?: FormsCleanupConfig;
+}
+
+export interface FormsCleanupConfig {
+    /** Turns the `cleanupForms` run into a no-op. Default false. */
+    disabled?: boolean;
+    /** Forms created before now minus this are deleted. Default 7 days. */
+    olderThan?: {
+        value: number;
+        unit: CleanupTimeUnit;
+    };
+    /** Stop the run after about this many deletes. Default 200,000. */
+    maxDeletesPerRun?: number;
+    /** Stop the run after about this many seconds. Default 420 (timeout is 540). */
+    timeBudgetSeconds?: number;
+    /** Users processed at once. Default 4. */
+    userConcurrency?: number;
 }
 
 export type LogicErrorFormStatus = "finished" | "thrown-only" | "all";
