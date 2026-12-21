@@ -128,7 +128,8 @@ describe("getInternalCleanupConfigs", () => {
       timestampField: "timeCreated",
       olderThan: {value: 7, unit: "days"},
     });
-    expect(typeof actionsEntry?.onBatchDeleted).toBe("function");
+    // RTDB forms are pruned by cleanupForms, not by an @actions hook.
+    expect(actionsEntry?.onBatchDeleted).toBeUndefined();
   });
 });
 
@@ -213,14 +214,10 @@ describe("cleanupCollections", () => {
     expect(deleteCollectionRecursiveSpy).toHaveBeenCalledTimes(3);
   });
 
-  it("runs the @actions RTDB hook to null forms/{uid}/{formId}", async () => {
+  it("no longer writes to RTDB forms when deleting @actions docs", async () => {
     await cleanupCollections({} as ScheduledEvent);
 
-    expect(rtdbUpdateMock).toHaveBeenCalledTimes(1);
-    expect(rtdbUpdateMock).toHaveBeenCalledWith({
-      "forms/u1/f1": null,
-      "forms/u2/f2": null,
-    });
+    expect(rtdbUpdateMock).not.toHaveBeenCalled();
   });
 
   it("logs the number of deleted documents per entry", async () => {

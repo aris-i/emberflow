@@ -531,8 +531,8 @@ Two layers of rules are merged and executed by the same runner:
 
 1. **Built-in (framework) rules** — always active. They keep Emberflow's own internal
    bookkeeping collections tidy (Pub/Sub `processedIds`, metric `executions`/`computations`,
-   view-logic executions, and `@actions` — the latter also nulls out the corresponding
-   `forms/{uid}/{formId}` entries in the Realtime Database).
+   view-logic executions, and `@actions`). Realtime Database forms are pruned separately
+   by `cleanupForms`; see **Form Cleanup** below.
 2. **Project-supplied rules** — whatever you pass via the optional `cleanupConfigs` init option.
    These are appended to the built-in rules, so your rules run alongside them.
 
@@ -599,6 +599,41 @@ Then pass `cleanupConfigs` to `initializeEmberFlow` (see step 2 in **Usage** abo
 > declared in your project's `firestore.indexes.json` and deployed with
 > `firebase deploy --only firestore:indexes`. If a rule fails, check the function logs for an
 > index-creation link.
+
+
+### Form Cleanup (`cleanupForms`, `projectConfig.formsCleanup`)
+
+Every form a client submits is written to `forms/{uid}/{formId}` in the Realtime Database.
+A separate scheduled `cleanupForms` function (hourly, at minute 30) deletes forms by their
+**own age**, whatever their `@status` and whether or not they ever produced an `@actions`
+doc. That includes forms that ended in `validation-error`, `security-error`, `cancelled` or
+`error`, and forms stuck in `submit` or `processing`.
+
+- **Age**: read from the form key. Clients create forms with `push()`, and a push ID's first
+  8 characters encode its creation time, so the function queries
+  `orderByKey().endAt(<cutoff>)` and needs no `.indexOn` rule. Keys that are not push IDs
+  are never deleted (they are counted as `skipped` in the log).
+- **Users**: listed with one shallow REST read of `forms/`, so no form data is downloaded
+  just to find the uids.
+- **Budget**: each run stops between pages after `timeBudgetSeconds` or
+  `maxDeletesPerRun`, and the next run continues. Runs start from a random user.
+- **Config** (all optional):
+
+```typescript
+projectConfig.formsCleanup = {
+  disabled: false,                      // true turns the run into a no-op
+  olderThan: {value: 7, unit: "days"},  // default 7 days
+  maxDeletesPerRun: 200_000,
+  timeBudgetSeconds: 420,               // the function's timeout is 540 s
+  userConcurrency: 4,
+};
+```
+
+Override the schedule, memory or timeout with `projectConfig.functionsConfig.cleanupForms`.
+
+> Before 2.5.0, forms were deleted only when the matching `@actions` doc was deleted, so
+> forms that never produced an action were kept forever. If you upgrade with a large
+> backlog, the first runs work through it at up to `maxDeletesPerRun` an hour.
 
 ### Firestore Indexes (`firestore.indexes.json`)
 

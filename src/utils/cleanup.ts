@@ -1,6 +1,6 @@
 import type {ScheduledEvent} from "firebase-functions/v2/scheduler";
 import {firestore} from "firebase-admin";
-import {cleanupConfigs, db, rtdb} from "../index";
+import {cleanupConfigs, db} from "../index";
 import {deleteCollection, deleteCollectionRecursive} from "./misc";
 import {CleanupConfig, CleanupTimeUnit, LogicResultDoc} from "../types";
 import {queueRunViewLogics} from "../logics/view-logics";
@@ -48,21 +48,11 @@ export function getInternalCleanupConfigs(): CleanupConfig[] {
       olderThan: {value: 7, unit: "days"},
     },
     {
+      // RTDB forms/{uid}/{formId} are pruned by their own age in cleanupForms
+      // (./forms-cleanup.ts), not as a side effect of deleting @actions docs.
       collectionPath: "@actions",
       timestampField: "timeCreated",
       olderThan: {value: 7, unit: "days"},
-      onBatchDeleted: async (snapshot: firestore.QuerySnapshot) => {
-        const updates: {[key: string]: null} = {};
-        for (const doc of snapshot.docs) {
-          const {formId, uid} = doc.data().eventContext ?? {};
-          if (formId && uid) {
-            updates[`forms/${uid}/${formId}`] = null;
-          }
-        }
-        if (Object.keys(updates).length) {
-          await rtdb.ref().update(updates);
-        }
-      },
     },
   ];
 }
