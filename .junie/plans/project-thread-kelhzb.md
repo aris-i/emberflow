@@ -120,3 +120,20 @@ breaking API change. Behaviour change: forms are now deleted by age even when no
   isolates per-user failures.
 - `@actions` built-in config no longer has `onBatchDeleted`; `cleanupCollections` makes
   no RTDB writes.
+
+## Emulator QA (21 Dec 2026)
+
+`qa/forms-cleanup-emulator.js` runs `cleanupForms` and `cleanupCollections` against the
+RTDB and Firestore emulators (demo project only). Build first, then from the repo root:
+
+```
+npx firebase-tools emulators:exec --config qa/firebase.json \
+  --only database,firestore --project demo-emberflow "node qa/forms-cleanup-emulator.js"
+```
+
+(firebase-tools 15 needs Java 25; with an older JDK use `firebase-tools@14`.)
+
+The first run found a bug: under the emulator `rtdb.ref().toString()` drops the
+namespace, so the shallow REST read hit the wrong namespace and listed no users. Fixed by
+building the emulator URL with `?ns=` from the app's `databaseURL` (`emulatorNamespace()`).
+Production URLs are unaffected (the host names the database there).

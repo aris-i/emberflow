@@ -125,12 +125,21 @@ export async function pruneUserForms(
  * API's shallow read (the Admin SDK has none).
  */
 export async function listFormUserIds(): Promise<string[]> {
-  const url = new URL(rtdb.ref().toString());
-  url.pathname = `${url.pathname.replace(/\/$/, "")}/forms.json`;
+  const emulatorHost = process.env.FIREBASE_DATABASE_EMULATOR_HOST;
+  let url: URL;
+  if (emulatorHost) {
+    // Under the emulator rtdb.ref().toString() drops the namespace, so the REST
+    // call has to name it with ?ns= (see emulatorNamespace).
+    url = new URL(`http://${emulatorHost}/forms.json`);
+    url.searchParams.set("ns", emulatorNamespace());
+  } else {
+    url = new URL(rtdb.ref().toString());
+    url.pathname = `${url.pathname.replace(/\/$/, "")}/forms.json`;
+  }
   url.searchParams.set("shallow", "true");
 
   let token = "owner"; // accepted by the Realtime Database emulator
-  if (!process.env.FIREBASE_DATABASE_EMULATOR_HOST) {
+  if (!emulatorHost) {
     const credential = admin.app().options.credential;
     if (!credential) {
       throw new Error("cleanupForms: the Admin app has no credential for the RTDB REST API");
@@ -146,6 +155,24 @@ export async function listFormUserIds(): Promise<string[]> {
   return Object.keys(body ?? {});
 }
 
+/**
+ * The RTDB namespace the Admin app points at, as the emulator's ?ns= expects it.
+ * @return {string} From databaseURL's ?ns= or first host label, else
+ *   `<projectId>-default-rtdb`.
+ */
+export function emulatorNamespace(): string {
+  const {databaseURL, projectId} = admin.app().options;
+  if (databaseURL) {
+    const parsed = new URL(databaseURL);
+    return parsed.searchParams.get("ns") ?? parsed.hostname.split(".")[0];
+  }
+  return `${projectId ?? process.env.GCLOUD_PROJECT}-default-rtdb`;
+}
+
+/**
+ * The forms cleanup settings with defaults filled in.
+ * @return {Required<FormsCleanupConfig>} The resolved settings.
+ */
 export function resolveFormsCleanupConfig(): Required<FormsCleanupConfig> {
   return {...FORMS_CLEANUP_DEFAULTS, ...projectConfig?.formsCleanup};
 }

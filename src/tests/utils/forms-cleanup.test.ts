@@ -8,6 +8,7 @@ import {patchLogicConfigs} from "../../sample-custom/patch-logics";
 import {
   cleanupForms,
   decodePushIdTime,
+  emulatorNamespace,
   encodePushIdTime,
   listFormUserIds,
   pruneUserForms,
@@ -244,10 +245,23 @@ describe("listFormUserIds", () => {
     );
   });
 
-  it("uses the emulator's owner token when the RTDB emulator is set", async () => {
+  it("calls the emulator with its namespace and owner token when the RTDB emulator is set", async () => {
     process.env.FIREBASE_DATABASE_EMULATOR_HOST = "127.0.0.1:9000";
     await listFormUserIds();
-    expect(fetchSpy).toHaveBeenCalledWith(expect.any(String), {headers: {Authorization: "Bearer owner"}});
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://127.0.0.1:9000/forms.json?ns=test-project&shallow=true",
+      {headers: {Authorization: "Bearer owner"}},
+    );
+  });
+
+  it("reads the emulator namespace from databaseURL's ?ns=, or falls back to the project", () => {
+    const appSpy = jest.spyOn(admin, "app");
+    appSpy.mockReturnValue({options: {databaseURL: "http://127.0.0.1:9000/?ns=my-ns"}} as any);
+    expect(emulatorNamespace()).toBe("my-ns");
+    appSpy.mockReturnValue({options: {databaseURL: "https://my-db.asia-southeast1.firebasedatabase.app"}} as any);
+    expect(emulatorNamespace()).toBe("my-db");
+    appSpy.mockReturnValue({options: {projectId: "proj"}} as any);
+    expect(emulatorNamespace()).toBe("proj-default-rtdb");
   });
 
   it("returns no users when forms/ is empty", async () => {
