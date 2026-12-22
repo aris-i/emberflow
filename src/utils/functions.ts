@@ -17,7 +17,6 @@ export function debounce<T extends any[], A extends object|any[]|Map<string, any
 
   let timeoutId: NodeJS.Timeout | undefined;
   let firstTimeCalled: number | null = null;
-  let lastTimeCalled: number | null = null;
 
   const queue: { args: T, resolve: (value: void | PromiseLike<void>) => void }[] = [];
   let processing = false;
@@ -86,7 +85,6 @@ export function debounce<T extends any[], A extends object|any[]|Map<string, any
     lastArgs = args;
 
     const now = new Date().getTime();
-    lastTimeCalled = now;
     if (!firstTimeCalled) {
       firstTimeCalled = now;
     }
@@ -175,13 +173,9 @@ export function debounce<T extends any[], A extends object|any[]|Map<string, any
       console.debug("debouncing");
       timeoutId = setTimeout(() => {
         timeoutId = undefined;
-        if (lastTimeCalled) {
-          const timeSinceLastCalled = Date.now() - lastTimeCalled;
-          if (timeSinceLastCalled < wait) {
-            console.debug("timeSinceLastWait is less than configured wait time. Skipping invoking function");
-            return;
-          }
-        }
+        // Always run. Every call clears the previous timer, so this is the newest one.
+        // Don't compare against Date.now(): timers can fire a millisecond early by the
+        // wall clock, and skipping here leaves the batch waiting with no timer.
         console.debug("debounce timeout is reached");
         if (reducer) {
           accumulatedResultQueue.push(reducer.initialValueFactory());

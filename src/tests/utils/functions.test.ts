@@ -385,4 +385,78 @@ describe("debounce", () => {
     // Call 2 should start around 200 (Lazy) NOT 150 (Aggressive)
     expect(startTimes[1]).toBeGreaterThanOrEqual(190);
   });
+
+  describe("when the wall clock disagrees with the timer", () => {
+    const reducer = {
+      reducerFn: async (acc: number[], val: number) => {
+        acc.push(val);
+      },
+      initialValueFactory: () => [] as number[],
+    };
+
+    // setSystemTime moves Date only; pending timers still fire on schedule.
+    function moveClock(ms: number) {
+      jest.setSystemTime(Date.now() + ms);
+    }
+
+    it.each([
+      ["1 ms short", -1],
+      ["moved back a minute", -60_000],
+    ])("should still run a reducer batch when the clock is %s", async (_name, shift) => {
+      const debouncedFunc = debounce<[number], number[]>(func, 200, 1000, reducer);
+      const resolved = jest.fn();
+
+      debouncedFunc(1).then(resolved);
+      await jest.advanceTimersByTimeAsync(100);
+      moveClock(shift);
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(func).toHaveBeenCalledTimes(1);
+      expect(func).toHaveBeenCalledWith([1]);
+      expect(resolved).toHaveBeenCalledTimes(1);
+    });
+
+    it("should still run without a reducer when the clock is 1 ms short", async () => {
+      const debouncedFunc = debounce<[number], number[]>(func, 200);
+      const resolved = jest.fn();
+
+      debouncedFunc(1).then(resolved);
+      await jest.advanceTimersByTimeAsync(100);
+      moveClock(-1);
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(func).toHaveBeenCalledTimes(1);
+      expect(func).toHaveBeenCalledWith(1);
+      expect(resolved).toHaveBeenCalledTimes(1);
+    });
+
+    it("should release all 80 messages of a full instance when no later message arrives", async () => {
+      const debouncedFunc = debounce<[number], number[]>(func, 200, 1000, reducer);
+      const resolved = jest.fn();
+      const values = Array.from({length: 80}, (_, i) => i);
+
+      values.forEach((i) => debouncedFunc(i).then(resolved));
+      await jest.advanceTimersByTimeAsync(100);
+      moveClock(-1);
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(func).toHaveBeenCalledTimes(1);
+      expect(func).toHaveBeenCalledWith(values);
+      expect(resolved).toHaveBeenCalledTimes(80);
+    });
+  });
+
+  it("should wait the full delay after the last call", async () => {
+    const debouncedFunc = debounce<[number], number[]>(func, 200);
+
+    debouncedFunc(1);
+    await jest.advanceTimersByTimeAsync(150);
+    debouncedFunc(2);
+    await jest.advanceTimersByTimeAsync(199);
+    expect(func).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(func).toHaveBeenCalledTimes(1);
+    expect(func).toHaveBeenCalledWith(2);
+  });
 });
