@@ -1286,6 +1286,57 @@ describe("createViewLogicFn", () => {
     });
   });
 
+  it("should skip the clean-up when a deleted map propView has no known source", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation();
+    const result = await viewLogics.createViewLogicFn(vd3)[1](
+      {action: "delete", dstPath: "servers/server1#createdBy"}, "1.0.0", "1.0.0");
+    // It used to write to users/server1, the server's id taken for a user's.
+    expect(result.status).toBe("finished");
+    expect(result.documents).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("servers/server1#createdBy"));
+    warn.mockRestore();
+  });
+
+  it("should not take the destination's id for the source when creating a map propView", async () => {
+    const error = jest.spyOn(console, "error").mockImplementation();
+    const result = await viewLogics.createViewLogicFn(vd3)[1](
+      {action: "create", dstPath: "servers/server1#createdBy", doc: {name: "No id"}}, "1.0.0", "1.0.0");
+    expect(result.status).toBe("error");
+    expect(result.documents).toEqual([]);
+    error.mockRestore();
+  });
+
+  describe("source of map propViews deleted", () => {
+    const link = (id: string, path: string) => ({
+      id,
+      ref: {path: `users/1234/@views/${id}`},
+      data: () => ({path, srcProps: ["name"], destEntity: "server", destProp: "createdBy"}),
+    });
+
+    it("should keep a value that now belongs to another source, and drop only its old link", async () => {
+      const docs = [
+        link("own", "servers/own#createdBy"),
+        link("moved", "servers/moved#createdBy"),
+        link("gone", "servers/gone#createdBy"),
+      ];
+      const current: Record<string, unknown> = {
+        "servers/own": {createdBy: {"@id": "1234"}},
+        "servers/moved": {createdBy: {"@id": "5678"}},
+      };
+      colGetMock = jest.fn().mockResolvedValue({docs});
+      dbGetAllMock.mockImplementation(async (...refs: {path: string}[]) =>
+        refs.map(({path}) => ({exists: path in current, data: () => current[path]})));
+
+      const result = await viewLogics.createViewLogicFn(vd3)[0](deleteLogicResultDoc, "1.0.0", "1.0.0");
+
+      expect(result.documents.map(({action, dstPath}) => [action, dstPath])).toEqual([
+        ["delete", "servers/own#createdBy"],
+        ["delete", "users/1234/@views/moved"],
+        ["delete", "servers/gone#createdBy"],
+      ]);
+    });
+  });
+
   it("should cleanup all @views entries in src when deleting a document with an array-map propView", async () => {
     const vd: ViewDefinition = {
       srcEntity: "user",
@@ -1648,6 +1699,37 @@ describe("queueRunViewLogics", () => {
 
     expect(findMatchingViewLogicsSpy).toHaveBeenCalled();
     expect(publishMessageSpy).toHaveBeenCalledWith({json: {"doc": doc1, targetVersion, appVersion}});
+  });
+
+  it("should fill only the deletes that view logics need, and go on when a read fails", async () => {
+    const matchSpy = jest.spyOn(viewLogics, "findMatchingViewLogics")
+      .mockReturnValue(new Map([["test", {viewLogicFn: jest.fn(), name: "test"} as any]]));
+    const warn = jest.spyOn(console, "warn").mockImplementation();
+    const readPaths: string[] = [];
+    const docSpy = jest.spyOn(admin.firestore(), "doc").mockImplementation((path) => ({
+      get: async () => {
+        readPaths.push(path);
+        if (path === "servers/broken") throw new Error("Unavailable");
+        return {data: () => ({createdBy: {"@id": "user1"}, followers: {u2: {"@id": "u2"}}})};
+      },
+    }) as any);
+    const docs: LogicResultDoc[] = [
+      {action: "delete", dstPath: "servers/a#createdBy"},
+      {action: "delete", dstPath: "servers/a#followers[u2]"},
+      {action: "delete", dstPath: "servers/broken#createdBy"},
+      {action: "delete", dstPath: "servers/known#createdBy", doc: {"@id": "user9"}},
+      {action: "delete", dstPath: "servers/skipped", skipRunViewLogics: true},
+      {action: "merge", dstPath: "servers/merged", doc: {name: "x"}},
+    ];
+
+    await viewLogics.fillDeleteDocs(docs, targetVersion);
+
+    expect(docs.map(({doc}) => doc)).toEqual([
+      {"@id": "user1"}, {"@id": "u2"}, undefined, {"@id": "user9"}, undefined, {name: "x"},
+    ]);
+    expect(readPaths.sort()).toEqual(["servers/a", "servers/a", "servers/broken"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("1 document(s)"));
+    [matchSpy, warn, docSpy].forEach((spy) => spy.mockRestore());
   });
 
   it("should capture unwrapped view document data when action is delete", async () => {

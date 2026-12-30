@@ -743,6 +743,7 @@ describe("onMessageInstructionsQueue", () => {
 
     const queueNumberCounterDoc = {
       "id": "queueNumber",
+      "exists": true,
       "data": () => {
         return {
           "count": 10,
@@ -865,6 +866,29 @@ describe("onMessageInstructionsQueue", () => {
     expect(transactionSetMock).toHaveBeenCalledTimes(1);
     const dstDocRef = db.doc(event.data.message.json.dstPath);
     expect(transactionSetMock).toHaveBeenCalledWith(dstDocRef, expectedData, {merge: true});
+  });
+
+  it.each([
+    ["one message", false],
+    ["merged messages", true],
+  ])("should not create a missing document when instructions only remove values (%s)", async (_, merged) => {
+    transactionSetMock.mockReset();
+    transactionUpdateMock.mockReset();
+    transactionGetMock.mockResolvedValue({exists: false, data: () => undefined});
+    const dstPath = "/users/test-user-id/documents/test-doc-id";
+    const instructions = {"@planets": "arr(-Earth, -Mars)", "name": "del"};
+    if (merged) {
+      await distribution.onMessageInstructionsQueue(new Map([[dstPath, instructions]]));
+    } else {
+      isProcessedMock.mockResolvedValueOnce(false);
+      await distribution.onMessageInstructionsQueue({
+        id: "test-event",
+        data: {message: {json: {dstPath, instructions}}},
+      } as CloudEvent<MessagePublishedData>);
+    }
+    expect(transactionGetMock).toHaveBeenCalled();
+    expect(transactionSetMock).not.toHaveBeenCalled();
+    expect(transactionUpdateMock).not.toHaveBeenCalled();
   });
 
   it("should convert global counter instruction correctly", async () => {
@@ -1981,5 +2005,22 @@ describe("getGroupPatchProgress", () => {
 
     const calledPaths = docSpy.mock.calls.map((call) => call[0]);
     expect(calledPaths[0]).not.toEqual(calledPaths[1]);
+  });
+});
+
+describe("isRemovalOnly", () => {
+  it.each([
+    [{a: "del"}, true],
+    [{a: "arr(-x)"}, true],
+    [{a: "arr(-x, -y)", b: "del"}, true],
+    [{a: {b: "del"}}, true],
+    [{}, false],
+    [{a: "arr(-x, +y)"}, false],
+    [{a: "arr(x)"}, false],
+    [{a: "--"}, false],
+    [{a: "del", b: "++"}, false],
+    [{a: {b: "++"}}, false],
+  ])("%j -> %s", (instructions, expected) => {
+    expect(distribution.isRemovalOnly(instructions as never)).toBe(expected);
   });
 });

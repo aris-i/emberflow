@@ -441,18 +441,67 @@ describe("distributeDoc", () => {
         priority: "normal",
         dstPath: "/users/test-user-id/documents/test-doc-id#createdBy",
       };
-      const expectedData = {
-        "createdBy": admin.firestore.FieldValue.delete(),
-      };
-
       await indexUtils.distributeDoc(logicResultDoc, appVersion);
       expect(admin.firestore().doc).toHaveBeenCalledTimes(1);
       expect(admin.firestore().doc).toHaveBeenCalledWith("/users/test-user-id/documents/test-doc-id");
 
       const dstDocRef = db.doc(logicResultDoc.dstPath);
-      expect(dstDocRef.set).toHaveBeenCalledTimes(1);
-      expect(dstDocRef.set).toHaveBeenCalledWith(expectedData, {merge: true});
+      expect(dstDocRef.update).toHaveBeenCalledTimes(1);
+      expect(dstDocRef.update).toHaveBeenCalledWith(
+        new admin.firestore.FieldPath("createdBy"), admin.firestore.FieldValue.delete());
+      expect(dstDocRef.set).not.toHaveBeenCalled();
       expect(dbDoc.delete).not.toHaveBeenCalled();
+    });
+
+    it("should not create the document when deleting destProp of a missing document", async () => {
+      (dbDoc.update as jest.Mock).mockRejectedValueOnce(Object.assign(new Error("No document to update"), {code: 5}));
+
+      await indexUtils.distributeDoc({
+        action: "delete",
+        priority: "normal",
+        dstPath: "/users/test-user-id/documents/test-doc-id#createdBy",
+      }, appVersion);
+      expect(dbDoc.set).not.toHaveBeenCalled();
+    });
+
+    it("should buffer the removal when a batch is given", async () => {
+      const ownBatch = BatchUtil.create();
+      const removeFieldSpy = jest.spyOn(ownBatch, "removeField").mockResolvedValue();
+      const batchSetSpy = jest.spyOn(ownBatch, "set");
+      await indexUtils.distributeDoc({
+        action: "delete",
+        priority: "normal",
+        dstPath: "/users/test-user-id/documents/test-doc-id#createdBy",
+      }, appVersion, ownBatch);
+      expect(removeFieldSpy).toHaveBeenCalledWith(dbDoc, new admin.firestore.FieldPath("createdBy"));
+      expect(batchSetSpy).not.toHaveBeenCalled();
+      expect(dbDoc.update).not.toHaveBeenCalled();
+      removeFieldSpy.mockRestore();
+      batchSetSpy.mockRestore();
+    });
+
+    it.each([[true, 1], [false, 0]])("should only touch an existing document in a transaction (exists: %s)", async (exists, updates) => {
+      const txn = {get: jest.fn(), set: jest.fn(), update: jest.fn(), delete: jest.fn()};
+      (dbDoc.get as jest.Mock).mockResolvedValueOnce({exists});
+      await indexUtils.distributeDoc({
+        action: "delete",
+        priority: "normal",
+        dstPath: "/users/test-user-id/documents/test-doc-id#createdBy",
+      }, appVersion, undefined, txn as unknown as admin.firestore.Transaction);
+      expect(txn.update).toHaveBeenCalledTimes(updates);
+      expect(txn.set).not.toHaveBeenCalled();
+    });
+
+    it.each([[true, 1], [false, 0]])("should apply removal-only instructions in a transaction only if the document exists (%s)", async (exists, sets) => {
+      const txn = {get: jest.fn(), set: jest.fn(), update: jest.fn(), delete: jest.fn()};
+      (dbDoc.get as jest.Mock).mockResolvedValueOnce({exists});
+      await indexUtils.distributeDoc({
+        action: "merge",
+        priority: "normal",
+        dstPath: "/users/test-user-id/documents/test-doc-id",
+        instructions: {"@followers": "arr(-u1)"},
+      }, appVersion, undefined, txn as unknown as admin.firestore.Transaction);
+      expect(txn.set).toHaveBeenCalledTimes(sets);
     });
   });
 
@@ -508,18 +557,14 @@ describe("distributeDoc", () => {
         priority: "normal",
         dstPath: "/users/test-user-id/documents/test-doc-id#followers[test-another-user]",
       };
-      const expectedData = {
-        "followers": {
-          "test-another-user": admin.firestore.FieldValue.delete(),
-        },
-      };
-
       await indexUtils.distributeDoc(logicResultDoc, appVersion);
       expect(admin.firestore().doc).toHaveBeenCalledTimes(1);
       expect(admin.firestore().doc).toHaveBeenCalledWith("/users/test-user-id/documents/test-doc-id");
       const dstDocRef = db.doc(logicResultDoc.dstPath);
-      expect(dstDocRef.set).toHaveBeenCalledTimes(1);
-      expect(dstDocRef.set).toHaveBeenCalledWith(expectedData, {merge: true});
+      expect(dstDocRef.update).toHaveBeenCalledTimes(1);
+      expect(dstDocRef.update).toHaveBeenCalledWith(
+        new admin.firestore.FieldPath("followers", "test-another-user"), admin.firestore.FieldValue.delete());
+      expect(dstDocRef.set).not.toHaveBeenCalled();
       expect(dbDoc.delete).not.toHaveBeenCalled();
     });
   });
@@ -621,6 +666,26 @@ describe("distribute", () => {
     expect(batchDeleteSpy).toHaveBeenCalledTimes(1);
     batchDeleteSpy.mockRestore();
   });
+});
+
+describe("distributeFnNonTransactional with deletes", () => {
+  it.each([[false, ["read", "write"]], [true, ["write"]]])(
+    "should read deleted values before they are gone, unless it is view logic work (%s)", async (skipReturn, expected) => {
+      const order: string[] = [];
+      const fillSpy = jest.spyOn(viewLogics, "fillDeleteDocs").mockImplementation(async () => {
+        order.push("read");
+      });
+      const batch = BatchUtil.create();
+      const removeSpy = jest.spyOn(batch, "removeField").mockImplementation(async () => {
+        order.push("write");
+      });
+      const createSpy = jest.spyOn(BatchUtil, "create").mockReturnValue(batch);
+      const dstPath = "users/test-user-id#createdBy";
+      await indexUtils.distributeFnNonTransactional(
+        new Map([[dstPath, [{action: "delete", dstPath} as LogicResultDoc]]]), "1.0.0", skipReturn);
+      expect(order).toEqual(expected);
+      [fillSpy, removeSpy, createSpy].forEach((spy) => spy.mockRestore());
+    });
 });
 
 describe("distributeLater", () => {
