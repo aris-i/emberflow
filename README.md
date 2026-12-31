@@ -128,6 +128,9 @@ export const dbStructure = {
 - **Link Registration**: When destination documents or embedded `propView` properties are created or updated, Emberflow automatically creates reverse tracking documents in the source entity's `@views` subcollection (e.g., `users/user123/@views/servers+server1+createdBy`).
 - **Fan-Out Synchronization**: When a source document is updated, Emberflow reads its `@views` subcollection and propagates the selected `srcProps` to all destination documents.
 - **Automatic Deletion Cleanup**: When a destination document containing embedded `propView`s (`map` or `array-map`) is deleted, Emberflow automatically runs reverse view logics to delete all corresponding `@views` records from the source documents. This prevents orphaned `@views` records from lingering in Firestore, minimizing storage overhead and avoiding wasteful read/write operations during future source updates.
+- **Removals Never Create Documents**: Deleting a view property (`doc#prop` or `doc#prop[id]`), and instructions that only remove values (`del`, `arr(-x)`), do nothing when the document no longer exists.
+- **Unknown Sources Are Skipped**: When a deleted `map` property has no `@id`, its source can't be known, so Emberflow logs a warning and leaves the `@views` record in place.
+- **Reassigned `map` Properties Are Kept**: When a source document is deleted, a `map` property that already holds a different source keeps its value. Only the old `@views` record is removed.
 
 ### Security Configs (`securityConfigs`)
 

@@ -146,13 +146,28 @@ export function createViewLogicFn(viewDefinition: ViewDefinition): ViewLogicFn[]
       action: srcAction,
     } = logicResultDoc;
 
-    function syncDeleteToViewsDstPath() {
+    async function syncDeleteToViewsDstPath() {
       const documents: LogicResultDoc[] = [];
+      // A map view (doc#prop) can have been given another source since this link
+      // was made. Its value then belongs to that source and has to stay.
+      const mapViewRefs = new Map<string, admin.firestore.DocumentReference>();
+      for (const atViewsDoc of atViewsDocs) {
+        const {basePath, destProp, destPropId} = getDestPropAndDestPropId(atViewsDoc.data().path);
+        if (destProp && !destPropId) mapViewRefs.set(basePath, db.doc(basePath));
+      }
+      const mapViewSnaps = mapViewRefs.size > 0 ? await db.getAll(...mapViewRefs.values()) : [];
+      const mapViewDocs = new Map([...mapViewRefs.keys()].map((basePath, i) => [basePath, mapViewSnaps[i]?.data()]));
+      const sourceDocId = srcPath.split("/").pop();
+
       while (atViewsDocs.length > 0) {
         const viewDstPathDoc = atViewsDocs.shift()!;
+        const viewDstPath = viewDstPathDoc.data().path;
+        const {basePath, destProp, destPropId} = getDestPropAndDestPropId(viewDstPath);
+        const currentSourceId = destProp && !destPropId ? mapViewDocs.get(basePath)?.[destProp]?.["@id"] : undefined;
+        const isStaleLink = currentSourceId !== undefined && currentSourceId !== sourceDocId;
         documents.push({
           action: "delete",
-          dstPath: viewDstPathDoc.data().path,
+          dstPath: isStaleLink ? viewDstPathDoc.ref.path : viewDstPath,
         });
       }
       return {
@@ -477,7 +492,15 @@ export function createViewLogicFn(viewDefinition: ViewDefinition): ViewLogicFn[]
       return logicResult;
     }
 
-    const srcDocId = viewDoc?.["@id"] || destPropId || viewDstPath.split("/").pop();
+    // For a map view (doc#prop) the path only holds the destination's id. Using
+    // that as the source's id would write to an unrelated or missing document.
+    const isMapView = pathDestProp && !destPropId;
+    const srcDocId = viewDoc?.["@id"] || destPropId || (isMapView ? undefined : viewDstPath.split("/").pop());
+
+    if (!srcDocId && viewAction === "delete") {
+      console.warn(`Skipped the @views clean-up of ${viewDstPath}: its source is unknown`);
+      return logicResult;
+    }
 
     if (!srcDocId) {
       console.error("Document does not have an @id attribute and srcDocId could not be determined from dstPath");
@@ -566,6 +589,25 @@ async function fillDeleteDoc(logicResultDoc: LogicResultDoc, basePath: string) {
     }
   } else {
     logicResultDoc.doc = data;
+  }
+}
+
+/**
+ * Keeps what a delete is about to remove, so that view logics can still find the
+ * source of a removed view. Call it before the documents are written.
+ *
+ * @param {LogicResultDoc[]} logicResultDocs The documents about to be written.
+ * @param {string} targetVersion The version used to match view logics.
+ */
+export async function fillDeleteDocs(logicResultDocs: LogicResultDoc[], targetVersion: string) {
+  const toFill = logicResultDocs.filter((d) => d.action === "delete" && !d.skipRunViewLogics &&
+    (!d.doc || Object.keys(d.doc).length === 0) && findMatchingViewLogics(d, targetVersion)?.size);
+  const results = await runWithConcurrency(
+    toFill.map((d) => () => fillDeleteDoc(d, getDestPropAndDestPropId(d.dstPath).basePath)),
+    getViewLogicsPublishConcurrency());
+  const failed = results.filter(({status}) => status === "rejected").length;
+  if (failed > 0) {
+    console.warn(`Could not read ${failed} document(s) before deleting; their @views links may stay`);
   }
 }
 

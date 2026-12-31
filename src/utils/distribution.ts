@@ -18,7 +18,7 @@ import {pubsubUtils} from "./pubsub";
 import {reviveDateAndTimestamp} from "./misc";
 import FieldValue = firestore.FieldValue;
 import Transaction = firestore.Transaction;
-import {findMatchingViewLogics, queueRunViewLogics} from "../logics/view-logics";
+import {fillDeleteDocs, findMatchingViewLogics, queueRunViewLogics} from "../logics/view-logics";
 import {findMatchingPatchLogicsByEntity, queueRunPatchLogics} from "../logics/patch-logics";
 
 /**
@@ -149,6 +149,7 @@ export async function onMessageForDistributionQueue(event: CloudEvent<MessagePub
 
     const {priority = "normal"} = logicResultDoc;
     if (priority === "high") {
+      await fillDeleteDocs([logicResultDoc], targetVersion);
       await distributeDoc(logicResultDoc, appVersion);
       if (findMatchingViewLogics(logicResultDoc, targetVersion)?.size) {
         await queueRunViewLogics(targetVersion, appVersion, [logicResultDoc]);
@@ -346,6 +347,17 @@ async function _convert(txn: Transaction, instructions: Instructions, updateData
 }
 
 export async function onMessageInstructionsQueue(event: CloudEvent<MessagePublishedData> | Map<string, Instructions>) {
+  // Runs before any write, because a transaction can't read after writing.
+  async function findRemovalsOnMissingDocs(txn: Transaction, entries: [string, Instructions][]) {
+    const missing = new Set<string>();
+    await Promise.all(entries.map(async ([dstPath, instructions]) => {
+      if (!isRemovalOnly(instructions)) return;
+      const {basePath} = getDestPropAndDestPropId(dstPath);
+      if (!(await txn.get(db.doc(basePath))).exists) missing.add(dstPath);
+    }));
+    return missing;
+  }
+
   async function applyInstructions(txn: Transaction, instructions: Instructions, dstPath: string) {
     const {basePath, destProp, destPropId} = getDestPropAndDestPropId(dstPath);
     const {updateData, removeData} = await convertInstructionsToDbValues(
@@ -366,7 +378,9 @@ export async function onMessageInstructionsQueue(event: CloudEvent<MessagePublis
   if (event instanceof Map) {
     // Process the reduced instructions here
     await db.runTransaction(async (txn) => {
+      const missing = await findRemovalsOnMissingDocs(txn, [...event.entries()]);
       for (const [dstPath, instructions] of event.entries()) {
+        if (missing.has(dstPath)) continue;
         await applyInstructions(txn, instructions, dstPath);
       }
     });
@@ -380,6 +394,8 @@ export async function onMessageInstructionsQueue(event: CloudEvent<MessagePublis
 
       const {dstPath, instructions} = instructionsMessage;
       await db.runTransaction(async (txn) => {
+        const missing = await findRemovalsOnMissingDocs(txn, [[dstPath, instructions]]);
+        if (missing.has(dstPath)) return;
         await applyInstructions(txn, instructions, dstPath);
       });
 
@@ -389,6 +405,23 @@ export async function onMessageInstructionsQueue(event: CloudEvent<MessagePublis
       throw new Error("No json in message");
     }
   }
+}
+
+/**
+ * Tells whether instructions only remove values. Those have nothing to do on a
+ * document that does not exist, and must not create it.
+ *
+ * @param {Instructions} instructions The instructions to check.
+ * @return {boolean} True if nothing would be added or counted.
+ */
+export function isRemovalOnly(instructions: Instructions): boolean {
+  const values = Object.values(instructions);
+  return values.length > 0 && values.every((instruction) => {
+    if (typeof instruction === "object") return isRemovalOnly(instruction as Instructions);
+    if (instruction === "del") return true;
+    const params = instruction.match(/^arr\((.+)\)$/)?.[1];
+    return !!params && params.split(",").every((param) => param.trim().startsWith("-"));
+  });
 }
 
 export const mergeInstructions = (existingInstructions: Instructions, instructions: Instructions) => {

@@ -1,9 +1,34 @@
 import {DocumentData, DocumentReference} from "firebase-admin/lib/firestore";
 import {db} from "../index";
 import {firestore} from "firebase-admin";
+import {runWithConcurrency} from "./concurrency";
 import WriteBatch = firestore.WriteBatch;
 import UpdateData = firestore.UpdateData;
 import SetOptions = firestore.SetOptions;
+import FieldPath = firestore.FieldPath;
+import FieldValue = firestore.FieldValue;
+
+const FIELD_REMOVAL_CONCURRENCY = 20;
+const NOT_FOUND = 5;
+
+/**
+ * Removes fields from a document, and does nothing if the document does not
+ * exist. `set` with `{merge: true}` would create it as an empty record.
+ *
+ * @param {DocumentReference} docRef The document to change.
+ * @param {FieldPath[]} fieldPaths The fields to remove.
+ * @return {Promise<void>} Resolves once the fields are gone.
+ */
+export async function removeFieldsIfDocExists(docRef: DocumentReference, fieldPaths: FieldPath[]): Promise<void> {
+  const [first, ...rest] = fieldPaths;
+  if (!first) return;
+  try {
+    await docRef.update(first, FieldValue.delete(), ...rest.flatMap((path) => [path, FieldValue.delete()]));
+  } catch (error) {
+    if ((error as {code?: unknown})?.code !== NOT_FOUND) throw error;
+    console.info(`Skipped removing fields: ${docRef.path} does not exist`);
+  }
+}
 
 /**
  * A thin wrapper around Firestore's {@link WriteBatch} that buffers writes and
@@ -25,6 +50,10 @@ export class BatchUtil {
 
   private _writeCount = 0;
   private _batch: WriteBatch | undefined;
+
+  // Field removals by document path. They run after the batch, one update per
+  // document, because a missing document would fail every write in a batch.
+  private _fieldRemovals = new Map<string, {docRef: DocumentReference; fieldPaths: FieldPath[]}>();
 
   // Tracks an in-flight commit so its rejection can be surfaced and its state
   // reliably reset (see `commitNow`).
@@ -50,11 +79,11 @@ export class BatchUtil {
   }
 
   /**
-   * Number of writes buffered in the current, not-yet-committed batch.
+   * Number of writes not yet committed, including documents with fields to remove.
    * @return {number} the pending write count.
    */
   get pendingWrites(): number {
-    return this._writeCount;
+    return this._writeCount + this._fieldRemovals.size;
   }
 
   // Serializes operations by chaining them onto `queue`. The returned promise
@@ -84,7 +113,10 @@ export class BatchUtil {
    * @return {Promise<void>} resolves once the commit completes.
    */
   commit(): Promise<void> {
-    return this.enqueue(() => this.commitNow());
+    return this.enqueue(async () => {
+      await this.commitNow();
+      await this.commitFieldRemovals();
+    });
   }
 
   /**
@@ -117,6 +149,36 @@ export class BatchUtil {
     })();
     this.committing = commitPromise;
     return commitPromise;
+  }
+
+  private async commitFieldRemovals(): Promise<void> {
+    if (this._fieldRemovals.size === 0) return;
+    const removals = [...this._fieldRemovals.values()];
+    this._fieldRemovals = new Map();
+    const errors: unknown[] = [];
+    await runWithConcurrency(removals.map(({docRef, fieldPaths}) => async () => {
+      try {
+        await removeFieldsIfDocExists(docRef, fieldPaths);
+      } catch (error) {
+        errors.push(error);
+      }
+    }), FIELD_REMOVAL_CONCURRENCY);
+    if (errors.length > 0) throw errors[0];
+  }
+
+  /**
+   * Removes a field on the next {@link BatchUtil.commit}, after the batched
+   * writes. Never creates the document.
+   * @param {DocumentReference} docRef The document to change.
+   * @param {FieldPath} fieldPath The field to remove.
+   * @return {Promise<void>} Resolves once the removal is buffered.
+   */
+  async removeField(docRef: DocumentReference, fieldPath: FieldPath): Promise<void> {
+    return this.enqueue(async () => {
+      const removal = this._fieldRemovals.get(docRef.path) ?? {docRef, fieldPaths: []};
+      removal.fieldPaths.push(fieldPath);
+      this._fieldRemovals.set(docRef.path, removal);
+    });
   }
 
   async set<T extends DocumentData>(

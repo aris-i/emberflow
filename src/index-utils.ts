@@ -36,10 +36,11 @@ import {
 } from "./utils/paths";
 import {deepEqual} from "./utils/misc";
 import {CloudFunctionsServiceClient} from "@google-cloud/functions";
-import {BatchUtil} from "./utils/batch";
+import {BatchUtil, removeFieldsIfDocExists} from "./utils/batch";
 import {queueSubmitForm} from "./utils/forms";
 import {
   convertInstructionsToDbValues,
+  isRemovalOnly,
   getGroupPatchStatusPath,
   mergeInstructions,
   queueForDistributionLater,
@@ -55,6 +56,7 @@ import {
   versionCompare,
 } from "./logics/patch-logics";
 import {
+  fillDeleteDocs,
   findMatchingViewLogics,
   queueRunViewLogics,
 } from "./logics/view-logics";
@@ -64,6 +66,7 @@ import DocumentReference = FirebaseFirestore.DocumentReference;
 import DocumentData = FirebaseFirestore.DocumentData;
 import Reference = database.Reference;
 import FieldValue = firestore.FieldValue;
+import FieldPath = firestore.FieldPath;
 import Timestamp = firestore.Timestamp;
 import Transaction = firestore.Transaction;
 
@@ -116,8 +119,28 @@ export async function distributeDoc(
     }
   }
 
+  // Never creates the document: a merge that only removes a field would leave an
+  // empty record behind when the document is already gone.
+  async function _removeField(dstDocRef: DocumentReference, destProp: string, destPropId?: string) {
+    const fieldPath = destPropId ? new FieldPath(destProp, destPropId) : new FieldPath(destProp);
+    if (batch) {
+      await batch.removeField(dstDocRef, fieldPath);
+    } else if (txn) {
+      if ((await dstDocRef.get()).exists) {
+        txn.update(dstDocRef, fieldPath, FieldValue.delete());
+      }
+    } else {
+      await removeFieldsIfDocExists(dstDocRef, [fieldPath]);
+    }
+  }
+
   async function processInstructions(instructions: Instructions, destProp?: string, destPropId?: string) {
     if (!txn) {
+      return;
+    }
+    // Read outside the transaction: it may already hold writes, and Firestore
+    // refuses transactional reads after those.
+    if (isRemovalOnly(instructions) && !(await dstDocRef.get()).exists) {
       return;
     }
 
@@ -149,17 +172,7 @@ export async function distributeDoc(
   console.debug("Logic Result Doc: ", logicResultDoc);
   if (action === "delete") {
     if (destProp) {
-      if (destPropId) {
-        await _merge(dstDocRef, {
-          [destProp]: {
-            [destPropId]: FieldValue.delete(),
-          },
-        });
-      } else {
-        await _merge(dstDocRef, {
-          [destProp]: FieldValue.delete(),
-        });
-      }
+      await _removeField(dstDocRef, destProp, destPropId);
     } else {
       await _delete(dstDocRef);
     }
@@ -230,6 +243,9 @@ export async function distributeDoc(
 export async function distributeFnNonTransactional(docsByDstPath: Map<string, LogicResultDoc[]>, appVersion: string, skipReturn = false) {
   const distributedDocs: LogicResultDoc[] = [];
   const batch = BatchUtil.create();
+  if (!skipReturn) {
+    await fillDeleteDocs([...docsByDstPath.values()].flat(), appVersion);
+  }
   for (const dstPath of Array.from(docsByDstPath.keys()).sort()) {
     console.log(`Documents for path ${dstPath}:`);
     const resultDocs = docsByDstPath.get(dstPath);
@@ -1005,7 +1021,8 @@ export async function distributeFnTransactional(
   const transactionalDstPathLogicDocsMap = await expandConsolidateAndGroupByDstPath(
     transactionalResults.flatMap((result) => result.documents)
   );
-    // Write to firestore in one transaction
+  await fillDeleteDocs([...transactionalDstPathLogicDocsMap.values()].flat(), appVersion);
+  // Write to firestore in one transaction
   for (const [_, logicDocs] of transactionalDstPathLogicDocsMap) {
     for (const logicDoc of logicDocs) {
       distributedLogicResultDocs.push(logicDoc);
